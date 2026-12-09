@@ -1,6 +1,6 @@
 # K8AWS
 
-A REST API for managing projects and tasks, built with FastAPI and PostgreSQL. It is built to be deployed on Amazon EKS, with infrastructure provisioned by Terraform, CI/CD through GitHub Actions and monitoring in CloudWatch. The application layer is complete; the infrastructure is not yet built.
+A REST API for managing projects and tasks, built with FastAPI and PostgreSQL. It is built to be deployed on Amazon EKS, with infrastructure provisioned by Terraform, CI/CD through GitHub Actions and monitoring in CloudWatch. The application is complete and containerised; the cloud infrastructure is not yet built.
 
 ## Status
 
@@ -9,10 +9,10 @@ Done:
 - Application: CRUD endpoints for projects and tasks, liveness and readiness endpoints, structured JSON logging
 - Database migrations with Alembic
 - Test suite (pytest) running against a real PostgreSQL database
+- Docker image (`docker/Dockerfile`): slim Python 3.14 base, runs as a non-root user
 
 Planned:
 
-- Docker image
 - Kubernetes manifests (Amazon EKS)
 - Terraform for AWS infrastructure
 - CI/CD with GitHub Actions
