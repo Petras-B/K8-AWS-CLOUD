@@ -16,7 +16,8 @@ from app.logging_config import setup_logging
 setup_logging(settings.LOG_LEVEL)
 logger = logging.getLogger("app")
 
-app = FastAPI(title=settings.APP_NAME)
+# version is shown in /openapi.json and /docs. Keep it equal to the image tag.
+app = FastAPI(title=settings.APP_NAME, version="0.2.0")
 
 # Every route that needs the database declares `db: DbSession`; FastAPI calls get_db per request
 DbSession = Annotated[Session, Depends(get_db)]
