@@ -208,7 +208,7 @@ alembic current                                   # show the applied revision
 
 ### Running migrations in production (planned)
 
-None of this deployment pipeline exists yet. Migrations are currently run by hand with `alembic upgrade head`.
+None of this deployment pipeline exists yet. Locally, the `migrate` service in `compose.yaml` already follows the same pattern: it runs `alembic upgrade head` from the application image, and the API starts only after it exits successfully.
 
 Migrations will run as a Kubernetes Job, once per deployment, before the Deployment is updated:
 
@@ -273,40 +273,13 @@ python -m pytest -k join    # run tests matching a keyword
 
 ## Local development
 
-Prerequisites: Python 3.11+ and Docker (Docker Desktop on Windows and macOS). Run all commands from the repository root.
+Prerequisites: Docker (Docker Desktop on Windows and macOS). Python 3.11+ is only needed to run the tests, or to run the API outside a container. Run all commands from the repository root.
 
-Each step shows **PowerShell** (Windows) first, then **bash** (macOS/Linux). The commands call the tools inside `venv` directly, so the virtual environment does not need to be activated.
+Where commands differ between shells, **PowerShell** (Windows) comes first, then **bash** (macOS/Linux). The Python commands call the tools inside `venv` directly, so the virtual environment does not need to be activated.
 
-### 1. Start PostgreSQL
+### 1. Configure
 
-Choose a password; it goes into `.env` in step 3.
-
-PowerShell:
-
-```powershell
-$pgPassword = "choose-a-password"
-docker run -d --name k8aws-postgres -e POSTGRES_PASSWORD=$pgPassword -e POSTGRES_DB=api_db -p 5432:5432 -v k8aws-pgdata:/var/lib/postgresql/data --restart unless-stopped postgres:16
-```
-
-bash:
-
-```bash
-PG_PASSWORD="choose-a-password"
-docker run -d --name k8aws-postgres -e POSTGRES_PASSWORD="$PG_PASSWORD" -e POSTGRES_DB=api_db -p 5432:5432 -v k8aws-pgdata:/var/lib/postgresql/data --restart unless-stopped postgres:16
-```
-
-### 2. Create the test database
-
-Wait until PostgreSQL reports `accepting connections` (a few seconds on first start), then create the test database. These commands are identical in PowerShell and bash:
-
-```
-docker exec k8aws-postgres pg_isready -U postgres
-docker exec k8aws-postgres psql -U postgres -c "CREATE DATABASE api_db_test;"
-```
-
-### 3. Configure
-
-Copy the template.
+Copy the template, then replace `change-me` with your own password in all three places. Do this before the first start: the database keeps the password it was created with.
 
 PowerShell:
 
@@ -320,23 +293,45 @@ bash:
 cp .env.example .env
 ```
 
-Then edit `.env` so both URLs use the password from step 1:
+- `POSTGRES_PASSWORD` is read by `compose.yaml`. It is applied only when the database volume is first created; to change it later, see [Troubleshooting](troubleshooting.md).
+- `DATABASE_URL` and `TEST_DATABASE_URL` are for tools that run on your machine: the tests, or the API outside Docker. They reach the Compose database through `localhost:5432`.
+- The `+psycopg2` part of the URLs selects the installed driver explicitly. SQLAlchemy 2.1 and later default plain `postgresql://` URLs to a different driver (psycopg 3), which is not installed.
+- If the password contains characters such as `@`, `:`, `/` or `%`, URL-encode them in the URLs (for example `@` becomes `%40`).
+
+### 2. Start the stack
 
 ```
-DATABASE_URL=postgresql+psycopg2://postgres:choose-a-password@localhost:5432/api_db
-TEST_DATABASE_URL=postgresql+psycopg2://postgres:choose-a-password@localhost:5432/api_db_test
+docker compose up -d --build
 ```
 
-- The `+psycopg2` part selects the installed driver explicitly. SQLAlchemy 2.1 and later default plain `postgresql://` URLs to a different driver (psycopg 3), which is not installed.
-- If the password contains characters such as `@`, `:`, `/` or `%`, URL-encode them in these URLs (for example `@` becomes `%40`).
+`compose.yaml` defines three services:
 
-### 4. Install dependencies
+| Service | What it does |
+|---|---|
+| `postgres` | PostgreSQL 16, with its data in the `k8aws_pgdata` volume. On first start it creates `api_db`, and `docker/postgres-init/create-test-db.sql` creates `api_db_test`. Published on port 5432 for tools on your machine. |
+| `migrate` | Runs `alembic upgrade head` against `api_db` from the application image, then exits. |
+| `api` | The application, on port 8000. Starts only after PostgreSQL is healthy and `migrate` has exited successfully. |
+
+The API is served at http://localhost:8000, with interactive documentation at http://localhost:8000/docs.
+
+### 3. Check it
+
+```
+docker compose ps
+```
+
+`postgres` and `api` show `(healthy)` once they are ready. `migrate` is not listed because it has finished; `docker compose ps -a` shows it as `Exited (0)`.
+
+### 4. Run the tests
+
+The tests run on your machine, against the `api_db_test` database in the Compose PostgreSQL.
 
 PowerShell:
 
 ```powershell
 python -m venv venv
 .\venv\Scripts\python.exe -m pip install -r requirements.txt
+.\venv\Scripts\python.exe -m pytest
 ```
 
 bash:
@@ -344,60 +339,47 @@ bash:
 ```bash
 python3 -m venv venv
 venv/bin/python -m pip install -r requirements.txt
+venv/bin/python -m pytest
 ```
 
 If `python` is not found on Windows, use `py` instead.
 
-### 5. Create the schema
+### Everyday commands
+
+| Command | What it does |
+|---|---|
+| `docker compose up -d --build` | Rebuilds the image and starts everything. Use it after code changes: without `--build`, an existing image is reused. |
+| `docker compose logs -f api` | Follows the API's logs. |
+| `docker compose stop` and `docker compose start` | Stop or start the containers without removing them. |
+| `docker compose down` | Removes the containers and the network. The data volume is kept. |
+| `docker compose down -v` | Also deletes the data volume, and all data with it. |
+
+### Running the API outside Docker
+
+For `uvicorn --reload` during development, start only the database, apply the migrations from the venv, then run the API. If the `api` container is running, stop it first with `docker compose stop api`, because both use port 8000.
 
 PowerShell:
 
 ```powershell
+docker compose up -d postgres
 .\venv\Scripts\alembic.exe upgrade head
-```
-
-bash:
-
-```bash
-venv/bin/alembic upgrade head
-```
-
-### 6. Run the API
-
-The API is served at http://localhost:8000, with interactive documentation at http://localhost:8000/docs. Stop it with `Ctrl+C`.
-
-PowerShell:
-
-```powershell
 .\venv\Scripts\uvicorn.exe app.main:app --reload
 ```
 
 bash:
 
 ```bash
+docker compose up -d postgres
+venv/bin/alembic upgrade head
 venv/bin/uvicorn app.main:app --reload
-```
-
-### 7. Run the tests
-
-PowerShell:
-
-```powershell
-.\venv\Scripts\python.exe -m pytest
-```
-
-bash:
-
-```bash
-venv/bin/python -m pytest
 ```
 
 ### Later sessions
 
-The container, its data (in the `k8aws-pgdata` volume) and `venv` persist. Start Docker Desktop, then:
+The `postgres` service has `restart: unless-stopped`, so it starts with Docker Desktop. Start Docker Desktop, then:
 
 ```
-docker start k8aws-postgres
+docker compose up -d
 ```
 
 ---

@@ -10,6 +10,7 @@ Done:
 - Database migrations with Alembic
 - Test suite (pytest) running against a real PostgreSQL database
 - Docker image (`docker/Dockerfile`): slim Python 3.14 base, runs as a non-root user
+- Local stack with Docker Compose (`compose.yaml`): API, PostgreSQL with a persistent volume, a one-off migration service, and healthchecks
 
 Planned:
 
@@ -24,21 +25,24 @@ Diagram to be added at `docs/architecture.png`.
 
 ## Quickstart
 
-Requires Python 3.11+ and a running PostgreSQL. The [full setup](docs/app-overview.md#local-development) covers starting PostgreSQL in Docker, the test database, and macOS/Linux commands.
+Requires Docker (Docker Desktop on Windows and macOS). The [full setup](docs/app-overview.md#local-development) covers running the tests, everyday commands and macOS/Linux equivalents.
 
 PowerShell:
 
 ```powershell
-python -m venv venv
-.\venv\Scripts\python.exe -m pip install -r requirements.txt
-Copy-Item .env.example .env   # then set DATABASE_URL
-.\venv\Scripts\alembic.exe upgrade head
-.\venv\Scripts\uvicorn.exe app.main:app --reload
+Copy-Item .env.example .env
 ```
 
-The API runs at http://localhost:8000, with interactive docs at http://localhost:8000/docs.
+Open `.env` and replace `change-me` with your own password in all three places. Do this before the first start: the database keeps the password it was created with.
+
+```powershell
+docker compose up -d --build
+```
+
+This builds the image, starts PostgreSQL, applies the database migrations and then starts the API. The API runs at http://localhost:8000, with interactive docs at http://localhost:8000/docs. `docker compose ps` shows `postgres` and `api` as `(healthy)` once they are ready.
 
 ## Documentation
 
 - [Application overview](docs/app-overview.md): structure, API, configuration, design, migrations, testing, full local setup
 - [Decisions](docs/decisions.md): technology choices and the alternatives considered
+- [Troubleshooting](docs/troubleshooting.md): problems met so far, with the evidence, cause and fix for each
