@@ -1,6 +1,6 @@
 # Application Overview
 
-A REST API for managing **Projects** and **Tasks**, built with FastAPI and PostgreSQL. It is designed to be deployed on Kubernetes on AWS; that infrastructure is planned and not yet built.
+A REST API for managing **Projects** and **Tasks**, built with FastAPI and PostgreSQL. It runs on Kubernetes: the manifests are tested on a local cluster (see [kubernetes-local.md](kubernetes-local.md)), and deployment to AWS is planned.
 
 - A project has many tasks; a task belongs to exactly one project.
 - Deleting a project deletes its tasks.
@@ -38,6 +38,9 @@ For the reasoning behind library choices, see [decisions.md](decisions.md).
 | `alembic/`, `alembic.ini` | Migration environment and migration scripts |
 | `tests/` | Test suite, run against a real PostgreSQL database |
 | `.env.example` | Template for local environment variables |
+| `docker/Dockerfile` | Container image for the API |
+| `compose.yaml` | Local stack with Docker Compose: PostgreSQL, migrations, API |
+| `kubernetes/` | Kubernetes manifests and Kustomize configuration, run locally with kind ([guide](kubernetes-local.md)) |
 
 ### Request lifecycle
 
@@ -91,7 +94,7 @@ All configuration comes from environment variables (or `.env` locally). Nothing 
 | `DB_CONNECT_TIMEOUT` | No | `3` | Seconds to wait when opening a connection |
 | `TEST_DATABASE_URL` | Tests only | – | Database used by the test suite |
 
-Maximum database connections = number of application instances × (`DB_POOL_SIZE` + `DB_MAX_OVERFLOW`). Keep this below the database's `max_connections`; this will matter when the application is scaled out as multiple pods on Kubernetes (planned).
+Maximum database connections = number of application instances × (`DB_POOL_SIZE` + `DB_MAX_OVERFLOW`). Keep this below the database's `max_connections`. On Kubernetes, the autoscaler runs up to 5 API pods: 5 × (5 + 10) = 75 connections, below PostgreSQL's default `max_connections` of 100.
 
 ---
 
@@ -115,7 +118,7 @@ def get_db():
 
 ### Synchronous routes
 
-psycopg2 is a blocking driver, so every route is a plain `def`. FastAPI runs `def` routes in a threadpool, keeping blocking database calls off the event loop. Declaring them `async def` would run blocking calls on the event loop and stall all concurrent requests. Horizontal scaling is intended to come from running more instances (pods on Kubernetes, planned) rather than from in-process concurrency.
+psycopg2 is a blocking driver, so every route is a plain `def`. FastAPI runs `def` routes in a threadpool, keeping blocking database calls off the event loop. Declaring them `async def` would run blocking calls on the event loop and stall all concurrent requests. Horizontal scaling comes from running more instances (API pods on Kubernetes, added by the autoscaler) rather than from in-process concurrency.
 
 The request-logging middleware is `async` because it wraps the ASGI call chain; it does not access the database.
 
@@ -126,15 +129,15 @@ The request-logging middleware is `async` because it wraps the ASGI call chain; 
 
 ### Health checks
 
-Both endpoints are implemented. They are intended as Kubernetes liveness and readiness probes; the probe configuration will be added with the Kubernetes manifests (planned).
+Both endpoints are the Kubernetes liveness and readiness probes in `kubernetes/api-deployment.yaml`, checked every 10 seconds.
 
 | | `/healthz` (liveness) | `/readyz` (readiness) |
 |---|---|---|
 | Question | Is the process running and serving HTTP? | Can this instance handle traffic right now? |
 | Check | None | `SELECT 1` against the database |
-| Kubernetes action on failure, once probes are configured | Restarts the container | Removes the pod from Service endpoints until it recovers |
+| Kubernetes action after 3 failed checks in a row | Restarts the container | Removes the pod from Service endpoints until it recovers |
 
-Liveness deliberately does not depend on the database. Once the application runs on Kubernetes, a database outage should stop traffic to the pods, not restart them: restarting cannot fix the database and would cause every pod to reconnect at once when it returns.
+Liveness deliberately does not depend on the database. A database outage should stop traffic to the pods, not restart them: restarting cannot fix the database and would cause every pod to reconnect at once when it returns. This was confirmed on the local cluster: with PostgreSQL stopped, both API pods became not ready (`0/1`) with no restarts, and became ready again without restarting once the database was back ([details](troubleshooting.md#every-request-to-the-api-fails-with-connection-refused)).
 
 ### Models and schemas
 
@@ -206,26 +209,26 @@ alembic revision --autogenerate -m "description"  # generate a new migration, th
 alembic current                                   # show the applied revision
 ```
 
-### Running migrations in production (planned)
+### Running migrations on Kubernetes
 
-None of this deployment pipeline exists yet. Locally, the `migrate` service in `compose.yaml` already follows the same pattern: it runs `alembic upgrade head` from the application image, and the API starts only after it exits successfully.
-
-Migrations will run as a Kubernetes Job, once per deployment, before the Deployment is updated:
+Migrations run as a Kubernetes Job (`kubernetes/migrate-job.yaml`), once per deployment, before the Deployment is updated. The [deploy steps](kubernetes-local.md#5-deploy) for the local cluster follow this order, and the `migrate` service in `compose.yaml` follows the same pattern:
 
 ```
-build and push image
- → apply migration Job (same image, command: alembic upgrade head)
+build the image (load it into kind locally; push it to a registry later)
+ → delete the previous migration Job
+ → apply the migration Job (same image, command: alembic upgrade head)
  → wait for the Job to complete
  → roll out the Deployment
 ```
 
-- Running once will avoid concurrent migrations from multiple replicas.
-- Using the application image will keep migration files in step with the code.
-- A failed migration will stop the deployment while the previous version keeps serving.
-- The Job will use database credentials with schema-change privileges, while the application will use read/write-only credentials.
-- The database will be in private subnets, so migrations will run inside the cluster rather than from the CI runner.
+- Running once avoids concurrent migrations from multiple replicas.
+- Using the application image keeps migration files in step with the code.
+- A failed migration stops the deployment while the previous version keeps serving.
+- A Job cannot be changed once it exists, so each deployment deletes the previous one first.
+- Planned on AWS: the Job will use database credentials with schema-change privileges, while the application will use read/write-only credentials.
+- Planned on AWS: the database will be in private subnets, so migrations will run inside the cluster rather than from the CI runner.
 
-During a rolling update, old and new pods will run against the new schema at the same time, so migrations must be backward compatible (expand/contract). This rule applies to every migration written from now on:
+During a rolling update, old and new pods run against the new schema at the same time, so migrations must be backward compatible (expand/contract). This rule applies to every migration written from now on:
 
 1. **Expand:** add new tables or nullable columns that the old code ignores.
 2. **Deploy** code that uses the new structure.
@@ -276,6 +279,8 @@ python -m pytest -k join    # run tests matching a keyword
 Prerequisites: Docker (Docker Desktop on Windows and macOS). Python 3.11+ is only needed to run the tests, or to run the API outside a container. Run all commands from the repository root.
 
 Where commands differ between shells, **PowerShell** (Windows) comes first, then **bash** (macOS/Linux). The Python commands call the tools inside `venv` directly, so the virtual environment does not need to be activated.
+
+This section uses Docker Compose. To run on a local Kubernetes cluster instead, see [kubernetes-local.md](kubernetes-local.md).
 
 ### 1. Configure
 
