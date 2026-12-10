@@ -1,0 +1,35 @@
+# One-off Job: creates or updates the database tables with "alembic upgrade head", then stops.
+# Run it before rolling out a new api version. It uses the same image as the api, so the
+# migrations always match the code that is about to run.
+# A Job can't be changed once created. To run it again: kubectl delete job migrate -n k8aws, then apply.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: migrate
+  namespace: k8aws
+  labels:
+    app: migrate   # lets you apply just this Job: kubectl apply -k kubernetes/ -l app=migrate
+spec:
+  backoffLimit: 2   # if the command fails, try again up to 2 more times, then mark the Job as failed
+  template:
+    metadata:
+      labels:
+        app: migrate
+    spec:
+      restartPolicy: Never   # a failed attempt gets a new pod, so each attempt's logs are kept
+      containers:
+        - name: migrate
+          image: k8aws-api:0.1.0
+          command: ["alembic", "upgrade", "head"]
+          env:
+            - name: DATABASE_URL   # the only setting Alembic needs
+              valueFrom:
+                secretKeyRef:
+                  name: api-credentials
+                  key: DATABASE_URL
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 256Mi

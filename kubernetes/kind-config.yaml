@@ -1,0 +1,9 @@
+# Local Kubernetes cluster for development: kind create cluster --config kubernetes/kind-config.yaml
+# Each node is a Docker container. The control plane runs Kubernetes itself; the workers run the app.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: k8aws
+nodes:
+  - role: control-plane
+  - role: worker
+  - role: worker

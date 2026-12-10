@@ -1,0 +1,5 @@
+# Everything for this app lives in its own namespace, separate from Kubernetes' own pods
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: k8aws

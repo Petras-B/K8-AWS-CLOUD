@@ -1,0 +1,21 @@
+# Kustomize: lists every manifest of the app and sets the image version in one place.
+# Apply everything: kubectl apply -k kubernetes/
+# Preview the result without applying: kubectl kustomize kubernetes/
+# kind-config.yaml is not listed: it configures kind itself, not something inside the cluster.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - namespace.yaml
+  - postgres.yaml
+  - api-configmap.yaml
+  - api-service.yaml
+  - api-deployment.yaml
+  - api-hpa.yaml
+  - migrate-job.yaml
+
+# Every container using the image "k8aws-api" gets this tag, whatever tag the file itself says.
+# To release a new version, change it here (the CI pipeline will do this in chapter 4).
+images:
+  - name: k8aws-api
+    newTag: "0.2.0"

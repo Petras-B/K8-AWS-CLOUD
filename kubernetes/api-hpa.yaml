@@ -1,0 +1,23 @@
+# HorizontalPodAutoscaler: sets the number of api pods based on how much CPU they use.
+# It reads the CPU numbers from metrics-server. Usage is measured against each pod's CPU request
+# (100m in api-deployment.yaml), so a 50% target means an average of 50m per pod.
+# The Deployment has no "replicas" field: this object decides the pod count.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: api
+  namespace: k8aws
+spec:
+  scaleTargetRef:   # what it scales
+    apiVersion: apps/v1
+    kind: Deployment
+    name: api
+  minReplicas: 2    # never fewer than 2, so the api stays up when one pod fails or is replaced
+  maxReplicas: 5
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 50
