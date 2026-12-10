@@ -1,0 +1,58 @@
+name: k8aws
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: api_db
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    ports:
+      - "5432:5432"   # for tools on the host: pytest, psql
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # Scripts in this folder run once, on the first start with an empty pgdata volume
+      - ./docker/postgres-init:/docker-entrypoint-initdb.d:ro
+    restart: unless-stopped
+    healthcheck:
+      # -h localhost forces a TCP check, so it only passes once the real server is listening
+      test: ["CMD", "pg_isready", "-h", "localhost", "-U", "postgres", "-d", "api_db"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+
+  # One-shot job: applies the migrations and exits. The api waits for it to exit 0.
+  migrate:
+    image: k8aws-api   # the image the api service builds
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      DATABASE_URL: postgresql+psycopg2://postgres:${POSTGRES_PASSWORD}@postgres:5432/api_db
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: k8aws-api
+    environment:
+      # user "postgres" @ host "postgres" (the service name; localhost would be this container)
+      DATABASE_URL: postgresql+psycopg2://postgres:${POSTGRES_PASSWORD}@postgres:5432/api_db
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      # The slim image has no curl, so the check is a one-line Python request to /healthz
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+
+volumes:
+  pgdata:
